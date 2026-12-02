@@ -51,16 +51,16 @@ impl Clock {
 /// 一段声音：从 start_ms 起的 PCM 流挂在一个 sink 上。跳转时整段换掉
 struct AudioOut {
     // 声明顺序即析构顺序：先停 sink，再杀 ffmpeg
-    sink: rodio::Sink,
+    sink: rodio::Player,
     _feed: AudioFeed,
     progress: AudioProgress,
     start_ms: f64,
 }
 
 impl AudioOut {
-    fn start(handle: &rodio::OutputStreamHandle, path: &str, start_ms: f64) -> Option<Self> {
+    fn start(mixer: &rodio::mixer::Mixer, path: &str, start_ms: f64) -> Option<Self> {
         let (feed, source, progress) = video::spawn_audio(path, start_ms)?;
-        let sink = rodio::Sink::try_new(handle).ok()?;
+        let sink = rodio::Player::connect_new(mixer);
         sink.append(source);
         Some(AudioOut {
             sink,
@@ -105,7 +105,7 @@ struct Video {
     texture: Option<egui::TextureHandle>,
     audio: Option<AudioOut>,
     /// 声音输出设备：第一次出声时打开，跳转换 sink 不换设备（排在 audio 后面先析构 sink）
-    device: Option<(rodio::OutputStream, rodio::OutputStreamHandle)>,
+    device: Option<rodio::MixerDeviceSink>,
     /// 还没执行的跳转目标（被节流挡住的）
     seek_pending: Option<f64>,
     last_restart: Instant,
@@ -194,10 +194,15 @@ impl Video {
             return;
         }
         if self.device.is_none() {
-            self.device = rodio::OutputStream::try_default().ok();
+            self.device = rodio::DeviceSinkBuilder::open_default_sink()
+                .ok()
+                .map(|mut d| {
+                    d.log_on_drop(false);
+                    d
+                });
         }
-        if let Some((_, handle)) = &self.device {
-            self.audio = AudioOut::start(handle, &self.path, ms);
+        if let Some(device) = &self.device {
+            self.audio = AudioOut::start(device.mixer(), &self.path, ms);
         }
     }
 
@@ -325,14 +330,13 @@ impl Video {
             self.stats.late_sum += late;
             self.stats.late_max = self.stats.late_max.max(late);
         }
-        let img = ColorImage {
-            size: [self.w as usize, self.h as usize],
-            pixels: f
-                .rgba
+        let img = ColorImage::new(
+            [self.w as usize, self.h as usize],
+            f.rgba
                 .chunks_exact(4)
                 .map(|p| Color32::from_rgb(p[0], p[1], p[2]))
                 .collect(),
-        };
+        );
         match &mut self.texture {
             Some(t) => t.set(img, TextureOptions::LINEAR),
             None => {

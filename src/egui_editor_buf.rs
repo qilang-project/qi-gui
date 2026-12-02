@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::os::raw::c_char;
 use std::sync::Arc;
 
-use egui::text::{LayoutJob, LayoutSection, TextFormat, TextWrapping};
+use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat, TextWrapping};
 use egui::{vec2, Align, Color32, FontFamily, FontId, Galley, Stroke, TextStyle};
 
 /// 高亮样式位（与 qi 侧 高亮.qi 的常量一致）
@@ -255,14 +255,15 @@ fn build_job(
             return;
         }
         if let Some((last, last_bits)) = sections.last_mut() {
-            if last.byte_range.end == range.start && *last_bits == bits {
-                last.byte_range.end = range.end;
+            if last.byte_range.end.0 == range.start && *last_bits == bits {
+                last.byte_range.end = ByteIndex(range.end);
                 return;
             }
         }
         let section = LayoutSection {
             leading_space: 0.0,
-            byte_range: range,
+            wrap_indent: 0.0,
+            byte_range: ByteIndex(range.start)..ByteIndex(range.end),
             format: format_for(bits, base_family, px, pal),
         };
         sections.push((section, bits));
@@ -298,7 +299,8 @@ fn build_job(
     if sections.is_empty() {
         sections.push(LayoutSection {
             leading_space: 0.0,
-            byte_range: 0..0,
+            wrap_indent: 0.0,
+            byte_range: ByteIndex(0)..ByteIndex(0),
             format: format_for(0, base_family, px, pal),
         });
     }
@@ -356,7 +358,8 @@ pub extern "C" fn qi_gui_egui_editor_managed_impl(id: *const c_char, mono: i64, 
             // （= 缓冲里那一版），这一次可以放心走缓存；之后的调用都是改动后的新正文
             let mut first = true;
             let (spans, base, cache) = (&buf.spans, &buf.span_base, &mut buf.cache);
-            let mut layouter = |ui: &egui::Ui, s: &str, wrap: f32| {
+            let mut layouter = |ui: &egui::Ui, s: &dyn egui::TextBuffer, wrap: f32| {
+                let s = s.as_str();
                 let was_first = std::mem::replace(&mut first, false);
                 if was_first {
                     if let Some((k, g)) = cache.as_ref() {
@@ -367,7 +370,7 @@ pub extern "C" fn qi_gui_egui_editor_managed_impl(id: *const c_char, mono: i64, 
                 }
                 let mapped = remap(spans, base, s);
                 let job = build_job(s, &mapped, &family, px, &pal, wrap);
-                let galley = ui.fonts(|f| f.layout_job(job));
+                let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
                 // 首次调用对应当前版本；之后的调用对应改动后的下一版
                 let v = if was_first { version } else { version + 1 };
                 *cache = Some((key(wrap, v), galley.clone()));
@@ -382,7 +385,7 @@ pub extern "C" fn qi_gui_egui_editor_managed_impl(id: *const c_char, mono: i64, 
                     let out = egui::TextEdit::multiline(&mut text)
                         .id(editor_id(&id))
                         .layouter(&mut layouter)
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .margin(vec2(0.0, 0.0))
                         .lock_focus(true)
                         .desired_width(f32::INFINITY)
@@ -394,13 +397,13 @@ pub extern "C" fn qi_gui_egui_editor_managed_impl(id: *const c_char, mono: i64, 
             changed
         })
         .unwrap_or(false);
+        set_last_cursor(cursor, &text);
         buf.text = text;
         if changed {
             buf.version += 1;
         }
         buf.version
     });
-    set_last_cursor(cursor);
     version
 }
 
@@ -528,12 +531,16 @@ mod tests {
             sp(11, 13, HL_MARKER),
         ];
         let job = build_job(text, &spans, &FontFamily::Proportional, 16.0, &pal, 300.0);
-        let ranges: Vec<_> = job.sections.iter().map(|s| s.byte_range.clone()).collect();
+        let ranges: Vec<_> = job
+            .sections
+            .iter()
+            .map(|s| s.byte_range.start.0..s.byte_range.end.0)
+            .collect();
         assert_eq!(ranges, vec![0..1, 1..6, 6..8, 8..11, 11..13]);
         assert!(job.sections[3].format.font_id.size == 16.0);
         let plain = build_job("甲乙", &[], &FontFamily::Proportional, 16.0, &pal, 300.0);
         assert_eq!(plain.sections.len(), 1);
-        assert_eq!(plain.sections[0].byte_range, 0..6);
+        assert_eq!(plain.sections[0].byte_range, ByteIndex(0)..ByteIndex(6));
     }
 
     #[test]

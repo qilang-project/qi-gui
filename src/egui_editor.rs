@@ -61,9 +61,10 @@ pub(crate) fn install_bold_font(fonts: &mut egui::FontDefinitions) {
     ];
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("qi_bold_font".to_owned(), egui::FontData::from_owned(bytes));
+            fonts.font_data.insert(
+                "qi_bold_font".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
             // 粗体字体打头，后面接常规字族的全部回退（emoji、符号）
             let mut family = vec!["qi_bold_font".to_owned()];
             if let Some(regular) = fonts.families.get(&FontFamily::Proportional) {
@@ -96,13 +97,26 @@ pub(crate) fn weak_color() -> Option<Color32> {
 }
 
 /// 记下编辑区光标：字符下标 + 逻辑行（按换行分的段）与段内第几个字符
-pub(crate) fn set_last_cursor(cursor: Option<egui::epaint::text::cursor::Cursor>) {
-    LAST_CURSOR.with(|c| c.set(cursor.map_or(-1, |p| p.ccursor.index as i64)));
-    LAST_ROW_COL.with(|c| {
-        c.set(cursor.map_or((-1, -1), |p| {
-            (p.pcursor.paragraph as i64 + 1, p.pcursor.offset as i64 + 1)
-        }))
-    });
+///
+/// egui 0.38 的光标只剩字符下标（`CCursor`），逻辑行列按正文里的换行自己数
+pub(crate) fn set_last_cursor(cursor: Option<egui::text::CCursor>, text: &str) {
+    let Some(cursor) = cursor else {
+        LAST_CURSOR.with(|c| c.set(-1));
+        LAST_ROW_COL.with(|c| c.set((-1, -1)));
+        return;
+    };
+    let index = cursor.index.0;
+    let (mut row, mut col) = (1i64, 1i64);
+    for ch in text.chars().take(index) {
+        if ch == '\n' {
+            row += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    LAST_CURSOR.with(|c| c.set(index as i64));
+    LAST_ROW_COL.with(|c| c.set((row, col)));
 }
 
 fn span_format(ui: &egui::Ui, size: i64, flags: i64, color: i64) -> TextFormat {
@@ -144,7 +158,7 @@ fn span_format(ui: &egui::Ui, size: i64, flags: i64, color: i64) -> TextFormat {
         underline: line(flags & FLAG_UNDERLINE != 0),
         strikethrough: line(flags & FLAG_STRIKE != 0),
         background: if flags & FLAG_CODE_BG != 0 {
-            v.code_bg_color
+            v.code.bg_color
         } else {
             Color32::TRANSPARENT
         },
@@ -193,7 +207,7 @@ pub extern "C" fn qi_gui_egui_rich_end_impl(indent: i64, bar: i64) {
         let indent = indent.max(0) as f32;
         let avail = ui.available_width();
         job.wrap.max_width = (avail - indent).max(20.0);
-        let galley = ui.fonts(|f| f.layout_job(job));
+        let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
         let (rect, _) = ui.allocate_exact_size(vec2(avail, galley.size().y), Sense::hover());
         if bar != 0 {
             let x = rect.min.x + (indent * 0.4).max(2.0);
@@ -218,9 +232,9 @@ pub extern "C" fn qi_gui_egui_code_block_impl(text: *const c_char, size: i64) {
         if size > 0 {
             rich = rich.size(size as f32);
         }
-        egui::Frame::none()
-            .fill(ui.visuals().code_bg_color)
-            .rounding(4.0)
+        egui::Frame::NONE
+            .fill(ui.visuals().code.bg_color)
+            .corner_radius(4.0)
             .inner_margin(8.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -324,7 +338,7 @@ pub extern "C" fn qi_gui_egui_columns_end_impl() {
 }
 
 pub(crate) fn editor_id(id: &str) -> Id {
-    Id::new(("qi_editor", id))
+    Id::unique(("qi_editor", id))
 }
 
 /// 编辑区(id, 当前值, 等宽, 字号) → 新值：撑满剩余区域的多行输入，自带纵向滚动。
@@ -356,13 +370,14 @@ pub extern "C" fn qi_gui_egui_editor_impl(
         let font = FontId::new(px, family);
         let color = ui.visuals().text_color();
         // 自己排版：给每行 1.6 倍行高（TextEdit 默认行距太挤，中文尤其）
-        let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
-            let mut job = LayoutJob::simple(text.to_owned(), font.clone(), color, wrap_width);
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+            let mut job =
+                LayoutJob::simple(text.as_str().to_owned(), font.clone(), color, wrap_width);
             for section in &mut job.sections {
                 section.format.line_height = Some(px * 1.6);
                 section.format.valign = Align::Center;
             }
-            ui.fonts(|f| f.layout_job(job))
+            ui.ctx().fonts_mut(|f| f.layout_job(job))
         };
         egui::ScrollArea::vertical()
             .id_salt(("qi_editor_scroll", &id))
@@ -372,7 +387,7 @@ pub extern "C" fn qi_gui_egui_editor_impl(
                 let out = egui::TextEdit::multiline(&mut buf)
                     .id(editor_id(&id))
                     .layouter(&mut layouter)
-                    .frame(false)
+                    .frame(egui::Frame::NONE)
                     .margin(vec2(0.0, 0.0))
                     .lock_focus(true)
                     .desired_width(f32::INFINITY)
@@ -381,7 +396,7 @@ pub extern "C" fn qi_gui_egui_editor_impl(
                 cursor = out.cursor_range.map(|r| r.primary);
             });
     });
-    set_last_cursor(cursor);
+    set_last_cursor(cursor, &buf);
     ret_str(buf)
 }
 
@@ -492,7 +507,7 @@ pub extern "C" fn qi_gui_egui_set_appearance_impl(
     );
     let size = if size > 0 { size as f32 } else { 14.0 };
     with_ctx(|ctx| {
-        ctx.style_mut(|style| {
+        ctx.global_style_mut(|style| {
             let prop = |px: f32| FontId::new(px, FontFamily::Proportional);
             style.text_styles = [
                 (TextStyle::Small, prop(size - 2.0)),
@@ -522,14 +537,14 @@ pub extern "C" fn qi_gui_egui_set_appearance_impl(
             v.window_fill = bg;
             v.extreme_bg_color = bg;
             v.faint_bg_color = mix(bg, text, 0.035);
-            v.code_bg_color = mix(bg, text, 0.06);
+            v.code.bg_color = mix(bg, text, 0.06);
             v.hyperlink_color = accent;
             v.window_stroke = Stroke::new(1.0, border);
             // 选中态（选区、选择项）：淡淡一层强调色，字保持正文色 —— 红底红字太扎眼
             v.selection.bg_fill = mix(bg, accent, 0.14);
             v.selection.stroke = Stroke::new(1.0, text);
             v.text_cursor.stroke = Stroke::new(2.0, accent);
-            let round = egui::Rounding::same(5.0);
+            let round = egui::CornerRadius::same(5);
             let hover = mix(bg, text, 0.07);
             let press = mix(bg, text, 0.12);
             let w = &mut v.widgets;
@@ -537,23 +552,23 @@ pub extern "C" fn qi_gui_egui_set_appearance_impl(
             w.noninteractive.weak_bg_fill = bg;
             w.noninteractive.bg_stroke = Stroke::new(1.0, border);
             w.noninteractive.fg_stroke = Stroke::new(1.0, text);
-            w.noninteractive.rounding = round;
+            w.noninteractive.corner_radius = round;
             w.inactive.bg_fill = mix(bg, text, 0.05);
             w.inactive.weak_bg_fill = Color32::TRANSPARENT;
             w.inactive.bg_stroke = Stroke::NONE;
             w.inactive.fg_stroke = Stroke::new(1.0, text);
-            w.inactive.rounding = round;
+            w.inactive.corner_radius = round;
             w.hovered.bg_fill = hover;
             w.hovered.weak_bg_fill = hover;
             w.hovered.bg_stroke = Stroke::NONE;
             w.hovered.fg_stroke = Stroke::new(1.5, text);
-            w.hovered.rounding = round;
+            w.hovered.corner_radius = round;
             w.hovered.expansion = 0.0;
             w.active.bg_fill = press;
             w.active.weak_bg_fill = press;
             w.active.bg_stroke = Stroke::NONE;
             w.active.fg_stroke = Stroke::new(1.5, text);
-            w.active.rounding = round;
+            w.active.corner_radius = round;
             w.active.expansion = 0.0;
             w.open = w.active;
             // 弱文字（状态栏、提示）egui 没有单独的槽，记下来给 弱标签 用
@@ -745,13 +760,17 @@ pub extern "C" fn qi_gui_egui_image_fit_impl(path: *const c_char, max_width: i64
         return 0;
     };
     with_top_ui(|ui| {
-        let orig = tex.size_vec2();
+        let orig = tex.resolution_vec2();
         let mut w = orig.x.min(ui.available_width());
         if max_width > 0 {
             w = w.min(max_width as f32);
         }
         let size = vec2(w, w * orig.y / orig.x.max(1.0));
-        ui.add(egui::Image::new(&tex).fit_to_exact_size(size).rounding(6.0));
+        ui.add(
+            egui::Image::new(&tex)
+                .fit_to_exact_size(size)
+                .corner_radius(6.0),
+        );
     });
     1
 }
@@ -801,7 +820,7 @@ pub extern "C" fn qi_gui_egui_dropped_files_impl() -> *const c_char {
             i.raw
                 .dropped_files
                 .iter()
-                .filter_map(|f| f.path.as_ref().map(|p| p.display().to_string()))
+                .map(|f| f.path().display().to_string())
                 .collect::<Vec<_>>()
                 .join("\n")
         })

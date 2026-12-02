@@ -12,8 +12,9 @@
 //! 字体图集或纹理释放这类全局变化、脏区超过半屏（局部画不比整屏省）。
 //! 设 `QI_GUI_FULL_REDRAW=1` 可以整个关掉，排查花屏时用。
 
-use egui::epaint::{ClippedShape, ImageData, ImageDelta, Shape, TextureId};
+use egui::epaint::{ClippedShape, ImageData, Shape, TextureId};
 use egui::Rect;
+use egui::TexturesDelta;
 
 /// 物理像素矩形：左上含、右下不含
 pub type PxRect = (usize, usize, usize, usize);
@@ -55,21 +56,26 @@ fn to_px(r: Rect, ppp: f32, fb_w: usize, fb_h: usize) -> Option<PxRect> {
 pub fn dirty_rects(
     old: &[ClippedShape],
     new: &[ClippedShape],
-    tex_set: &[(TextureId, ImageDelta)],
-    tex_free: &[TextureId],
+    textures: &TexturesDelta,
     ppp: f32,
     fb_w: usize,
     fb_h: usize,
 ) -> Option<Vec<PxRect>> {
-    if old.len() != new.len() || !tex_free.is_empty() {
+    if old.len() != new.len() || !textures.free.is_empty() {
         return None;
     }
-    // 字体图集变了，所有文字都可能变；只认整张替换的彩色纹理（图片/视频换帧）
+    // 字体图集变了，所有文字都可能变；只认整张替换的彩色纹理（图片/视频换帧）。
+    // egui 0.30 起字体图集也是 Color 纹理，只能按 id 认：它固定是 TextureId::default()
     let mut changed_tex = Vec::new();
-    for (id, delta) in tex_set {
-        match &delta.image {
-            ImageData::Color(_) if delta.pos.is_none() => changed_tex.push(*id),
-            _ => return None,
+    for (id, deltas) in &textures.set {
+        if *id == TextureId::default() {
+            return None;
+        }
+        for delta in deltas {
+            match &delta.image {
+                ImageData::Color(_) if delta.pos.is_none() => changed_tex.push(*id),
+                _ => return None,
+            }
         }
     }
     let mut dirty: Vec<Rect> = Vec::new();
@@ -150,15 +156,15 @@ mod tests {
     fn partial_repaint_matches_full_repaint() {
         let a = scene(10, "位置 0:01");
         let b = scene(70, "位置 0:02");
-        let rects = dirty_rects(&a.shapes, &b.shapes, &[], &[], 1.0, W, H)
+        let rects = dirty_rects(&a.shapes, &b.shapes, &TexturesDelta::default(), 1.0, W, H)
             .expect("只挪了一个方块、改了一行字，应当局部重画");
         assert!(!rects.is_empty());
         let area: usize = rects.iter().map(|r| (r.2 - r.0) * (r.3 - r.1)).sum();
         assert!(area < W * H / 10, "脏区应当很小，实得 {area} 像素");
 
         let mut store = TextureStore::new();
-        store.apply(&a.textures_delta.set, &a.textures_delta.free);
-        store.apply(&b.textures_delta.set, &b.textures_delta.free);
+        store.apply(&a.textures_delta);
+        store.apply(&b.textures_delta);
         let jobs_a = a.ctx.tessellate(a.shapes.clone(), 1.0);
         let jobs_b = b.ctx.tessellate(b.shapes.clone(), 1.0);
 
@@ -178,17 +184,23 @@ mod tests {
         let a = scene(10, "一样");
         let b = scene(10, "一样");
         assert_eq!(
-            dirty_rects(&a.shapes, &b.shapes, &[], &[], 1.0, W, H),
+            dirty_rects(&a.shapes, &b.shapes, &TexturesDelta::default(), 1.0, W, H),
             Some(vec![])
         );
         let c = run_headless_frame(|| {});
-        assert_eq!(dirty_rects(&a.shapes, &c.shapes, &[], &[], 1.0, W, H), None);
+        assert_eq!(
+            dirty_rects(&a.shapes, &c.shapes, &TexturesDelta::default(), 1.0, W, H),
+            None
+        );
         assert_eq!(
             dirty_rects(
                 &a.shapes,
                 &b.shapes,
-                &[],
-                &[TextureId::Managed(7)],
+                &{
+                    let mut delta = TexturesDelta::default();
+                    delta.free.insert(TextureId::Managed(7));
+                    delta
+                },
                 1.0,
                 W,
                 H

@@ -3,15 +3,15 @@
 ///
 /// Note: Due to rodio's OutputStream not being Send/Sync, we cannot use
 /// a global static. Instead, each audio player manages its own stream.
-use rodio::{Decoder, OutputStream, Sink, Source};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use std::fs::File;
 use std::io::BufReader;
 
 /// Audio player for a single sound
 /// Each player maintains its own audio output stream
 pub struct AudioPlayer {
-    _stream: OutputStream, // Keep stream alive
-    sink: Sink,
+    _stream: MixerDeviceSink, // Keep stream alive
+    sink: Player,
     /// 解码器给出的总时长（有的格式给不出，None）
     duration: Option<std::time::Duration>,
 }
@@ -20,8 +20,9 @@ impl AudioPlayer {
     /// Create a new audio player and load a sound file
     /// Supports: MP3, WAV, FLAC, Vorbis
     pub fn new(file_path: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let (stream, stream_handle) = OutputStream::try_default()?;
-        let sink = Sink::try_new(&stream_handle)?;
+        let mut stream = DeviceSinkBuilder::open_default_sink()?;
+        stream.log_on_drop(false);
+        let sink = Player::connect_new(stream.mixer());
 
         // Load the audio file
         let file = File::open(file_path)?;
@@ -95,8 +96,9 @@ pub fn play_sound(file_path: &str) -> Result<AudioPlayer, Box<dyn std::error::Er
 
 /// Play a sound file in a loop
 pub fn play_sound_loop(file_path: &str) -> Result<AudioPlayer, Box<dyn std::error::Error>> {
-    let (stream, stream_handle) = OutputStream::try_default()?;
-    let sink = Sink::try_new(&stream_handle)?;
+    let mut stream = DeviceSinkBuilder::open_default_sink()?;
+    stream.log_on_drop(false);
+    let sink = Player::connect_new(stream.mixer());
 
     let file = File::open(file_path)?;
     let source = Decoder::new(BufReader::new(file))?;
@@ -125,7 +127,7 @@ mod tests {
     fn test_audio_player_creation() {
         // Test that we can create an audio player structure
         // (cannot test actual playback without audio files)
-        let result = OutputStream::try_default();
+        let result = DeviceSinkBuilder::open_default_sink();
         assert!(result.is_ok());
     }
 }

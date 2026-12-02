@@ -15,18 +15,11 @@
 use egui::epaint::{ClippedPrimitive, Color32, ImageData, ImageDelta, Mesh, Primitive, TextureId};
 use std::collections::HashMap;
 
-/// 单张纹理的像素数据
-enum TexData {
-    /// 覆盖度图（字体图集）：每像素一个 0..1 的覆盖度
-    Coverage(Vec<f32>),
-    /// 预乘 sRGBA 彩色图
-    Color(Vec<[u8; 4]>),
-}
-
+/// 单张纹理：预乘 sRGBA 像素（字体图集也是）
 struct Tex {
     w: usize,
     h: usize,
-    data: TexData,
+    data: Vec<[u8; 4]>,
 }
 
 /// 纹理仓库：随 `TexturesDelta` 增量更新
@@ -43,59 +36,33 @@ impl TextureStore {
     }
 
     /// 应用一批纹理增量（set / free）
-    pub fn apply(&mut self, set: &[(TextureId, ImageDelta)], free: &[TextureId]) {
-        for (id, delta) in set {
-            self.set(*id, delta);
+    pub fn apply(&mut self, delta: &egui::TexturesDelta) {
+        // 同一张纹理的多条增量按顺序叠（先整张再局部）；不同纹理之间无序
+        for (id, deltas) in &delta.set {
+            for d in deltas {
+                self.set(*id, d);
+            }
         }
-        for id in free {
+        for id in &delta.free {
             self.map.remove(id);
         }
     }
 
     fn set(&mut self, id: TextureId, delta: &ImageDelta) {
         match &delta.image {
-            ImageData::Font(font) => {
-                let [dw, dh] = font.size;
-                // 覆盖度：epaint FontImage.pixels 是 0..1 的线性覆盖度
-                let patch: Vec<f32> = font.pixels.clone();
-                if let Some([px, py]) = delta.pos {
-                    // 局部更新：写入已有覆盖度纹理的子矩形
-                    if let Some(tex) = self.map.get_mut(&id) {
-                        if let TexData::Coverage(buf) = &mut tex.data {
-                            for row in 0..dh {
-                                for col in 0..dw {
-                                    let dst = (py + row) * tex.w + (px + col);
-                                    let srcv = patch[row * dw + col];
-                                    if dst < buf.len() {
-                                        buf[dst] = srcv;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    self.map.insert(
-                        id,
-                        Tex {
-                            w: dw,
-                            h: dh,
-                            data: TexData::Coverage(patch),
-                        },
-                    );
-                }
-            }
+            // egui 0.30 起字体图集也是彩色纹理（预乘白色 + alpha），
+            // 和原来覆盖度纹理采样出的 [c, c, c, c] 一样，不再单列
             ImageData::Color(color) => {
-                let [dw, dh] = color.size;
-                let patch: Vec<[u8; 4]> = color.pixels.iter().map(|c| c.to_array()).collect();
+                let [dw, dh] = color.resolution();
+                let patch: Vec<[u8; 4]> = color.pixels().iter().map(|c| c.to_array()).collect();
                 if let Some([px, py]) = delta.pos {
                     if let Some(tex) = self.map.get_mut(&id) {
-                        if let TexData::Color(buf) = &mut tex.data {
-                            for row in 0..dh {
-                                for col in 0..dw {
-                                    let dst = (py + row) * tex.w + (px + col);
-                                    if dst < buf.len() {
-                                        buf[dst] = patch[row * dw + col];
-                                    }
+                        let buf = &mut tex.data;
+                        for row in 0..dh {
+                            for col in 0..dw {
+                                let dst = (py + row) * tex.w + (px + col);
+                                if dst < buf.len() {
+                                    buf[dst] = patch[row * dw + col];
                                 }
                             }
                         }
@@ -106,7 +73,7 @@ impl TextureStore {
                         Tex {
                             w: dw,
                             h: dh,
-                            data: TexData::Color(patch),
+                            data: patch,
                         },
                     );
                 }
@@ -114,14 +81,10 @@ impl TextureStore {
         }
     }
 
-    /// 彩色纹理的原始像素（预乘 sRGBA），给快速贴图路径用；字体图集等返回 None
+    /// 彩色纹理的原始像素（预乘 sRGBA），给快速贴图路径用；空纹理返回 None
     fn color(&self, id: TextureId) -> Option<(usize, usize, &[[u8; 4]])> {
         match self.map.get(&id)? {
-            Tex {
-                w,
-                h,
-                data: TexData::Color(buf),
-            } if *w > 0 && *h > 0 => Some((*w, *h, buf)),
+            Tex { w, h, data: buf } if *w > 0 && *h > 0 => Some((*w, *h, buf)),
             _ => None,
         }
     }
@@ -144,20 +107,14 @@ impl TextureStore {
         let tx = fx - x0 as f32;
         let ty = fy - y0 as f32;
         let get = |x: usize, y: usize| -> [f32; 4] {
-            match &tex.data {
-                TexData::Coverage(buf) => {
-                    let c = buf[y * tex.w + x];
-                    [c, c, c, c]
-                }
-                TexData::Color(buf) => {
-                    let p = buf[y * tex.w + x];
-                    [
-                        p[0] as f32 / 255.0,
-                        p[1] as f32 / 255.0,
-                        p[2] as f32 / 255.0,
-                        p[3] as f32 / 255.0,
-                    ]
-                }
+            {
+                let p = tex.data[y * tex.w + x];
+                [
+                    p[0] as f32 / 255.0,
+                    p[1] as f32 / 255.0,
+                    p[2] as f32 / 255.0,
+                    p[3] as f32 / 255.0,
+                ]
             }
         };
         let a = get(x0, y0);
@@ -227,6 +184,9 @@ pub fn paint_region(
             }
             Primitive::Callback(_) => {
                 // 本软件后端不支持 paint callback（无 GPU 上下文）——忽略
+            }
+            Primitive::Clear(_) => {
+                // 只在自定义 Shape::Clear 时出现，本后端每帧整屏重画，不需要
             }
         }
     }

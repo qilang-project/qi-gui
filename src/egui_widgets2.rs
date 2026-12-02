@@ -121,7 +121,7 @@ pub extern "C" fn qi_gui_egui_table_impl(
         .collect();
     let data = cstr(rows_data);
     with_top_ui(|ui| {
-        egui::Grid::new(Id::new(("qi_table", &id)))
+        egui::Grid::new(Id::unique(("qi_table", &id)))
             .striped(true)
             .min_col_width(60.0)
             .show(ui, |ui| {
@@ -155,7 +155,7 @@ pub extern "C" fn qi_gui_egui_bar_chart_impl(
         .map(|(i, y)| egui_plot::Bar::new(i as f64, y).width(0.7))
         .collect();
     with_top_ui(|ui| {
-        let mut plot = egui_plot::Plot::new(Id::new(("qi_bar", &id)));
+        let mut plot = egui_plot::Plot::new(Id::unique(("qi_bar", &id)));
         if width > 0 {
             plot = plot.width(width as f32);
         }
@@ -163,7 +163,7 @@ pub extern "C" fn qi_gui_egui_bar_chart_impl(
             plot = plot.height(height as f32);
         }
         plot.show(ui, |plot_ui| {
-            plot_ui.bar_chart(egui_plot::BarChart::new(bars));
+            plot_ui.bar_chart(egui_plot::BarChart::new("", bars));
         });
     });
 }
@@ -176,7 +176,7 @@ pub extern "C" fn qi_gui_egui_image_impl(path: *const c_char, width: i64, height
     let tex = image_texture(&p);
     with_top_ui(|ui| match &tex {
         Some(t) => {
-            let orig = t.size_vec2();
+            let orig = t.resolution_vec2();
             let size = match (width > 0, height > 0) {
                 (true, true) => vec2(width as f32, height as f32),
                 // 只给一边：按原图比例算另一边
@@ -196,10 +196,10 @@ pub extern "C" fn qi_gui_egui_image_impl(path: *const c_char, width: i64, height
 #[no_mangle]
 pub extern "C" fn qi_gui_egui_set_theme_impl(dark: i32) {
     with_ctx(|ctx| {
-        ctx.set_visuals(if dark != 0 {
-            egui::Visuals::dark()
+        ctx.set_theme(if dark != 0 {
+            egui::Theme::Dark
         } else {
-            egui::Visuals::light()
+            egui::Theme::Light
         });
     });
 }

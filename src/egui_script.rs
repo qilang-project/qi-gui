@@ -223,7 +223,6 @@ pub(crate) fn inject(raw: &mut egui::RawInput) -> bool {
                 }
                 Action::Text(t) => raw.events.push(Event::Text(t)),
                 Action::Key(key, modifiers) => {
-                    raw.modifiers = modifiers;
                     for pressed in [true, false] {
                         raw.events.push(Event::Key {
                             key,
@@ -240,13 +239,14 @@ pub(crate) fn inject(raw: &mut egui::RawInput) -> bool {
                     raw.events.push(Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
                         delta: egui::vec2(0.0, dy),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
                         modifiers: Modifiers::NONE,
                     });
                 }
-                Action::Drop(path) => raw.dropped_files.push(egui::DroppedFile {
-                    path: Some(path.into()),
-                    ..Default::default()
-                }),
+                Action::Drop(path) => raw
+                    .dropped_files
+                    .push(std::sync::Arc::new(ScriptFile(path.into()))),
                 // 输入法动作已在 winit_events 里取走
                 Action::ImePreedit(_) | Action::ImeCommit(_) | Action::ImeCancel => {}
             }
@@ -306,5 +306,20 @@ mod tests {
         assert_eq!(steps[8], (19, Action::ImeCancel));
         assert_eq!(steps[9], (20, Action::Shot("/tmp/x.png".into())));
         assert_eq!(steps.len(), 10, "看不懂的行跳过");
+    }
+}
+
+/// 脚本里「拖入文件」用的文件句柄。egui 0.38 的 DroppedFile 改成了 trait，
+/// egui-winit 自带的实现是 crate 私有的，这里补一个只认路径的。
+#[derive(Debug)]
+struct ScriptFile(std::path::PathBuf);
+
+impl egui::DroppedFile for ScriptFile {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
     }
 }

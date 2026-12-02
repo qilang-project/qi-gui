@@ -372,12 +372,13 @@ impl PcmSource {
 }
 
 impl Iterator for PcmSource {
-    type Item = i16;
+    // rodio 0.21 起采样统一是 f32（-1..1），ffmpeg 给的是 s16le，这里换算
+    type Item = f32;
 
-    fn next(&mut self) -> Option<i16> {
+    fn next(&mut self) -> Option<f32> {
         if self.pad > 0 {
             self.pad -= 1;
-            return Some(0);
+            return Some(0.0);
         }
         if self.pos >= self.buf.len() && !self.refill() {
             if self.done {
@@ -385,7 +386,7 @@ impl Iterator for PcmSource {
             }
             // 静音要整帧地补（左右声道成对），不然恢复供数后声道会错位
             self.pad = AUDIO_CHANNELS - 1;
-            return Some(0);
+            return Some(0.0);
         }
         let s = self.buf[self.pos];
         self.pos += 1;
@@ -393,19 +394,19 @@ impl Iterator for PcmSource {
         if self.count & 0xFF == 0 {
             self.publish();
         }
-        Some(s)
+        Some(f32::from(s) / 32768.0)
     }
 }
 
 impl rodio::Source for PcmSource {
-    fn current_frame_len(&self) -> Option<usize> {
+    fn current_span_len(&self) -> Option<usize> {
         None
     }
-    fn channels(&self) -> u16 {
-        AUDIO_CHANNELS
+    fn channels(&self) -> rodio::ChannelCount {
+        rodio::ChannelCount::new(AUDIO_CHANNELS as u16).expect("声道数非零")
     }
-    fn sample_rate(&self) -> u32 {
-        AUDIO_RATE
+    fn sample_rate(&self) -> rodio::SampleRate {
+        rodio::SampleRate::new(AUDIO_RATE as u32).expect("采样率非零")
     }
     fn total_duration(&self) -> Option<Duration> {
         None
@@ -528,14 +529,14 @@ mod tests {
             progress: AudioProgress::default(),
         };
         // 断粮：一整帧（两个声道）静音，且不计入进度
-        assert_eq!(src.next(), Some(0));
+        assert_eq!(src.next(), Some(0.0 / 32768.0));
         tx.send(vec![1, 2, 3, 4]).unwrap();
-        assert_eq!(src.next(), Some(0), "补齐右声道");
-        assert_eq!(src.next(), Some(1), "恢复后从左声道开始");
-        assert_eq!(src.next(), Some(2));
+        assert_eq!(src.next(), Some(0.0 / 32768.0), "补齐右声道");
+        assert_eq!(src.next(), Some(1.0 / 32768.0), "恢复后从左声道开始");
+        assert_eq!(src.next(), Some(2.0 / 32768.0));
         drop(tx);
-        assert_eq!(src.next(), Some(3));
-        assert_eq!(src.next(), Some(4));
+        assert_eq!(src.next(), Some(3.0 / 32768.0));
+        assert_eq!(src.next(), Some(4.0 / 32768.0));
         assert_eq!(src.next(), None, "通道断开即放完");
         assert!(src.progress.is_ended());
         assert_eq!(src.progress.frames.load(Ordering::Relaxed), 2);

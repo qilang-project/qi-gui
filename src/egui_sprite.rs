@@ -478,7 +478,7 @@ mod tests {
         shapes
             .iter()
             .filter_map(|s| match &s.shape {
-                Shape::Mesh(m) => Some(m),
+                Shape::Mesh(m) => Some(m.as_ref()),
                 _ => None,
             })
             .collect()

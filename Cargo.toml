@@ -15,30 +15,30 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 image = "0.25"
 
 # Audio playback
-rodio = "0.19"
+rodio = "0.23"
 
 # ── egui 控件层（immediate mode GUI，单轨架构）────────────────────
 # egui 应用自带 winit 0.30 窗口后端 + softbuffer 软件呈现 + 自绘 epaint 网格
 # 光栅化（不依赖 GL/GPU，跨平台稳定）。老 tao 自绘轨已彻底移除。
-egui = "0.29"
-egui-winit = { version = "0.29", default-features = false }
-egui_plot = "0.29"
+egui = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui-winit = { version = "0.38", default-features = false }
+egui_plot = "0.39"
 winit = "0.30"
 softbuffer = "0.4"
 
 # 原生文件对话框。Linux 只开 xdg-portal（D-Bus 纯 Rust，没有 portal 时退到 zenity），
 # 不开默认的 wayland（要链 libwayland）也不开 gtk3 —— 不给 Linux 构建加系统依赖
-rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 # 原生菜单栏：只在 macOS / Windows。muda 在 Linux 要 GTK，那边菜单 FFI 是空实现
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-muda = { version = "0.21", default-features = false }
+muda = { version = "0.22", default-features = false }
 # 系统剪贴板：egui-winit 不开剪贴板时只有进程内的假剪贴板（拷出去贴不到别的程序）。
 # 只在 macOS / Windows 开 arboard；Linux 那份要 smithay-clipboard（Wayland），先不动
-egui-winit = { version = "0.29", default-features = false, features = ["arboard"] }
+egui-winit = { version = "0.38", default-features = false, features = ["arboard"] }
 
 [build-dependencies]
-cbindgen = "0.27"
+cbindgen = "0.29"
 
 [features]
 default = []

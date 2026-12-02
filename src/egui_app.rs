@@ -138,11 +138,11 @@ impl ApplicationHandler for EguiHandler {
 
 impl EguiHandler {
     /// 窗口事件的实际处理。拆出来是为了让 QI_GUI_SCRIPT 回放的输入法事件
-    /// 走跟真 winit 事件同一条路（egui-winit 翻译 + egui_ime 补丁）
+    /// 走跟真 winit 事件同一条路（egui-winit 翻译 + egui_ime 日志）
     fn handle_window_event(&mut self, event: WindowEvent) {
         if let (Some(win), Some(state)) = (&self.window, &mut self.egui_state) {
             if let WindowEvent::Ime(ime) = &event {
-                self.ime.before_winit_event(state.egui_input_mut(), ime);
+                self.ime.before_winit_event(ime);
             }
             let _ = state.on_window_event(win, &event);
         }
@@ -353,9 +353,10 @@ fn install_cjk_fonts(ctx: &egui::Context) {
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
             let mut fonts = egui::FontDefinitions::default();
-            fonts
-                .font_data
-                .insert("qi_cjk".to_owned(), egui::FontData::from_owned(bytes));
+            fonts.font_data.insert(
+                "qi_cjk".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
             fonts
                 .families
                 .entry(egui::FontFamily::Proportional)
@@ -411,6 +412,10 @@ pub extern "C" fn qi_gui_egui_app_create_impl(
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let ctx = egui::Context::default();
+
+    // 默认浅色：不跟系统深色模式走。要深色由程序调 设主题(1)
+
+    ctx.set_theme(egui::Theme::Light);
     install_cjk_fonts(&ctx);
     ctx.set_pixels_per_point(1.0); // 由 egui-winit 按窗口 scale 覆盖
 
@@ -570,13 +575,13 @@ pub extern "C" fn qi_gui_egui_frame_begin_impl(app_id: u64) -> i32 {
         let ppp = ctx.pixels_per_point();
 
         // 建根 Ui：占满可用区域，留 10pt 边距，纵向布局
-        let mut rect = ctx.available_rect();
+        let mut rect = ctx.content_rect();
         rect = rect.shrink(crate::egui_editor::window_margin());
         let root = egui::Ui::new(
             ctx.clone(),
-            LayerId::background(),
-            Id::new("qi_root"),
+            Id::unique("qi_root"),
             UiBuilder::new()
+                .layer_id(LayerId::background())
                 .max_rect(rect)
                 .layout(Layout::top_down(Align::Min)),
         );
@@ -628,20 +633,19 @@ pub extern "C" fn qi_gui_egui_frame_end_impl(app_id: u64) {
             return;
         };
 
-        let mut output = ctx.end_pass();
+        let output = ctx.end_pass();
         app.handler
             .ime
-            .before_platform_output(&mut output.platform_output, ppp);
+            .before_platform_output(&output.platform_output, ppp);
         state.handle_platform_output(&window, output.platform_output);
         // 纹理增量必须**无条件**吃掉：字体图集/图片是增量下发的，跳帧时丢一份，
         // 后面真画的那一帧就会去引用一块不存在的纹理（花屏或缺字）。
         let tex_changed =
             !output.textures_delta.set.is_empty() || !output.textures_delta.free.is_empty();
-        app.textures
-            .apply(&output.textures_delta.set, &output.textures_delta.free);
+        app.textures.apply(&output.textures_delta);
 
         let (w, h) = app.handler.size;
-        let bg = egui_raster::color32_to_rgb(ctx.style().visuals.panel_fill);
+        let bg = egui_raster::color32_to_rgb(ctx.global_style().visuals.panel_fill);
         let paint_key = (w, h, ppp.to_bits(), bg);
 
         // ── 静止跳帧判定 ────────────────────────────────────────────────
@@ -708,8 +712,7 @@ pub extern "C" fn qi_gui_egui_frame_end_impl(app_id: u64) {
                 crate::egui_damage::dirty_rects(
                     old,
                     &output.shapes,
-                    &output.textures_delta.set,
-                    &output.textures_delta.free,
+                    &output.textures_delta,
                     ppp,
                     fw,
                     fh,
@@ -1026,7 +1029,9 @@ fn pop_layout(draw_frame: bool) {
         if draw_frame {
             let framed = rect.expand(6.0);
             let stroke = Stroke::new(1.0, parent.visuals().widgets.noninteractive.bg_stroke.color);
-            parent.painter().rect_stroke(framed, 4.0, stroke);
+            parent
+                .painter()
+                .rect_stroke(framed, 4.0, stroke, egui::StrokeKind::Middle);
             parent.advance_cursor_after_rect(framed);
         } else {
             parent.advance_cursor_after_rect(rect);
@@ -1042,7 +1047,7 @@ fn pop_layout(draw_frame: bool) {
 /// 滚轮悬停滚动。偏移量按 id 持久化在 egui 内存里（跨帧保持）。
 #[no_mangle]
 pub extern "C" fn qi_gui_egui_scroll_begin_impl(id: *const c_char, height: i64) {
-    let sid = Id::new(("qi_scroll", cstr(id)));
+    let sid = Id::unique(("qi_scroll", cstr(id)));
     FRAME.with(|fr| {
         let mut b = fr.borrow_mut();
         let Some(frame) = b.as_mut() else {
@@ -1134,7 +1139,7 @@ pub extern "C" fn qi_gui_egui_scroll_end_impl() {
 #[no_mangle]
 pub extern "C" fn qi_gui_egui_collapse_begin_impl(title: *const c_char) -> i32 {
     let t = cstr(title);
-    let cid = Id::new(("qi_collapse", &t));
+    let cid = Id::unique(("qi_collapse", &t));
     let mut open_now = false;
     FRAME.with(|fr| {
         let mut b = fr.borrow_mut();
@@ -1247,7 +1252,7 @@ pub extern "C" fn qi_gui_egui_text_edit_impl(
     with_top_ui(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut buf)
-                .id(Id::new(("qi_edit", id)))
+                .id(Id::unique(("qi_edit", id)))
                 .desired_width(f32::INFINITY),
         );
     });
@@ -1265,7 +1270,7 @@ pub extern "C" fn qi_gui_egui_text_edit_multiline_impl(
     with_top_ui(|ui| {
         ui.add(
             egui::TextEdit::multiline(&mut buf)
-                .id(Id::new(("qi_edit_ml", id)))
+                .id(Id::unique(("qi_edit_ml", id)))
                 .desired_width(f32::INFINITY),
         );
     });
@@ -1317,7 +1322,7 @@ pub extern "C" fn qi_gui_egui_combo_impl(
     let mut sel = cur.clamp(0, opts.len().saturating_sub(1) as i64) as usize;
     let selected_text = opts.get(sel).cloned().unwrap_or_default();
     with_top_ui(|ui| {
-        egui::ComboBox::from_id_salt(Id::new(("qi_combo", id)))
+        egui::ComboBox::from_id_salt(Id::unique(("qi_combo", id)))
             .selected_text(selected_text)
             .show_ui(ui, |ui| {
                 for (i, opt) in opts.iter().enumerate() {
@@ -1402,7 +1407,7 @@ pub extern "C" fn qi_gui_egui_plot_impl(
         .collect();
     let points: Vec<[f64; 2]> = ys.iter().enumerate().map(|(i, y)| [i as f64, *y]).collect();
     with_top_ui(|ui| {
-        let mut plot = egui_plot::Plot::new(Id::new(("qi_plot", id)));
+        let mut plot = egui_plot::Plot::new(Id::unique(("qi_plot", id)));
         if width > 0 {
             plot = plot.width(width as f32);
         }
@@ -1410,7 +1415,10 @@ pub extern "C" fn qi_gui_egui_plot_impl(
             plot = plot.height(height as f32);
         }
         plot.show(ui, |plot_ui| {
-            plot_ui.line(egui_plot::Line::new(egui_plot::PlotPoints::from(points)));
+            plot_ui.line(egui_plot::Line::new(
+                "",
+                egui_plot::PlotPoints::from(points),
+            ));
         });
     });
 }
@@ -1457,7 +1465,7 @@ impl HeadlessFrame {
     /// 不必依赖截图权限。
     pub fn rasterize(self, w: usize, h: usize, bg: [u8; 3]) -> Vec<u32> {
         let mut store = crate::egui_raster::TextureStore::new();
-        store.apply(&self.textures_delta.set, &self.textures_delta.free);
+        store.apply(&self.textures_delta);
         let jobs = self.ctx.tessellate(self.shapes, 1.0);
         let mut buf = vec![0u32; w * h];
         crate::egui_raster::paint(&mut buf, w, h, 1.0, bg, &jobs, &store);
@@ -1475,16 +1483,16 @@ pub(crate) fn run_headless_frame(f: impl FnOnce()) -> HeadlessFrame {
         )),
         ..Default::default()
     };
-    // Context::run 要 FnMut，而 f 是 FnOnce —— 装进 Option 里 take 一次
+    // Context::run_ui 要 FnMut，而 f 是 FnOnce —— 装进 Option 里 take 一次
     let mut once = Some(f);
-    let output = ctx.run(input, move |ctx| {
+    let output = ctx.run_ui(input, move |root| {
         let Some(body) = once.take() else {
             return;
         };
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(root, |ui| {
             FRAME.with(|fr| {
                 *fr.borrow_mut() = Some(FrameCtx {
-                    ctx: ctx.clone(),
+                    ctx: ui.ctx().clone(),
                     ppp: 1.0,
                     ui_stack: vec![ui as *mut egui::Ui],
                     containers: Vec::new(),
