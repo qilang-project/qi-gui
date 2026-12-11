@@ -364,7 +364,8 @@ mod tests {
         };
         ctx.begin_pass(input);
         capture(ctx);
-        let _ = ctx.end_pass();
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
     }
 
     fn down(name: &str) -> i64 {

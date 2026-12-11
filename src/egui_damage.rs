@@ -192,22 +192,14 @@ mod tests {
             dirty_rects(&a.shapes, &c.shapes, &TexturesDelta::default(), 1.0, W, H),
             None
         );
+        let mut free_delta = TexturesDelta::default();
+        free_delta.free.insert(TextureId::Managed(7));
         assert_eq!(
-            dirty_rects(
-                &a.shapes,
-                &b.shapes,
-                &{
-                    let mut delta = TexturesDelta::default();
-                    delta.free.insert(TextureId::Managed(7));
-                    delta
-                },
-                1.0,
-                W,
-                H
-            ),
+            dirty_rects(&a.shapes, &b.shapes, &free_delta, 1.0, W, H),
             None,
             "释放纹理按整屏处理"
         );
+        free_delta.clear();
     }
 
     #[test]

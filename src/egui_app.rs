@@ -1450,10 +1450,30 @@ pub extern "C" fn qi_gui_egui_message_impl(text: *const c_char) {
 /// 真的变成一块带纹理的网格、四个顶点在不在该在的位置"恰恰是本层最该被钉住的
 /// 东西。跑一帧拿 shapes 比截图更准，也更稳定。
 #[cfg(test)]
+pub(crate) struct AutoClearTexturesDelta(pub egui::TexturesDelta);
+
+#[cfg(test)]
+impl std::ops::Deref for AutoClearTexturesDelta {
+    type Target = egui::TexturesDelta;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for AutoClearTexturesDelta {
+    fn drop(&mut self) {
+        // epaint 0.38 在 debug 构建下要求 TexturesDelta 释放前已 clear，
+        // 避免无头单测只比对 shapes 时触发析构 panic。
+        self.0.clear();
+    }
+}
+
+#[cfg(test)]
 pub(crate) struct HeadlessFrame {
     pub shapes: Vec<egui::epaint::ClippedShape>,
     pub ctx: egui::Context,
-    pub textures_delta: egui::TexturesDelta,
+    pub textures_delta: AutoClearTexturesDelta,
 }
 
 #[cfg(test)]
@@ -1507,7 +1527,7 @@ pub(crate) fn run_headless_frame(f: impl FnOnce()) -> HeadlessFrame {
     HeadlessFrame {
         shapes: output.shapes,
         ctx,
-        textures_delta: output.textures_delta,
+        textures_delta: AutoClearTexturesDelta(output.textures_delta),
     }
 }
 
