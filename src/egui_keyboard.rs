@@ -234,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn 方向键中英文都认() {
+    fn test_arrow_keys_zh_and_en() {
         assert_eq!(k("上"), Some(Key::ArrowUp));
         assert_eq!(k("下"), Some(Key::ArrowDown));
         assert_eq!(k("左"), Some(Key::ArrowLeft));
@@ -248,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn 字母全表大小写不敏感() {
+    fn test_alpha_keys_case_insensitive() {
         let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
         let expect = [
             Key::A,
@@ -289,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn 数字全表() {
+    fn test_digit_keys() {
         let expect = [
             Key::Num0,
             Key::Num1,
@@ -308,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn 功能键全表() {
+    fn test_function_keys() {
         assert_eq!(k("空格"), Some(Key::Space));
         assert_eq!(k("SPACE"), Some(Key::Space));
         assert_eq!(k("space"), Some(Key::Space));
@@ -325,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn shift走修饰键分支() {
+    fn test_shift_uses_modifier_branch() {
         assert_eq!(key_from_name("SHIFT"), Some(KeyTarget::Shift));
         assert_eq!(key_from_name("shift"), Some(KeyTarget::Shift));
         assert_eq!(key_from_name("Shift"), Some(KeyTarget::Shift));
@@ -335,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn 首尾空白忽略() {
+    fn test_trims_whitespace() {
         assert_eq!(k("  空格 "), Some(Key::Space));
         assert_eq!(k("\tW\n"), Some(Key::W));
         assert_eq!(k(" 左 "), Some(Key::ArrowLeft));
@@ -379,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn 按住持续而刚按只有一帧() {
+    fn test_held_persists_pressed_single_frame() {
         let ctx = egui::Context::default();
 
         // 第 1 帧：按下 W
@@ -406,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn 别的键不受影响且键名照常解析() {
+    fn test_other_keys_unaffected() {
         let ctx = egui::Context::default();
         feed(
             &ctx,
@@ -431,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn 认不出的键名返回空() {
+    fn test_unknown_key_returns_none() {
         for bad in [
             "",
             "   ",

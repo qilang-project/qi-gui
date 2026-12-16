@@ -1543,28 +1543,28 @@ mod skip_tests {
     const FRESH: Duration = Duration::from_millis(10);
 
     #[test]
-    fn 画面没变就跳过() {
+    fn test_skip_unchanged_frame() {
         assert!(should_skip(true, false, false, FRESH));
     }
 
     #[test]
-    fn 画面变了必须画() {
+    fn test_redraw_changed_frame() {
         assert!(!should_skip(false, false, false, FRESH));
     }
 
     #[test]
-    fn 纹理增量必须画() {
+    fn test_redraw_on_texture_delta() {
         // 字体图集刚扩过/图片刚换过，跳掉这一帧屏幕上就是旧图集
         assert!(!should_skip(true, true, false, FRESH));
     }
 
     #[test]
-    fn 有输入就立刻恢复重画() {
+    fn test_redraw_immediately_on_input() {
         assert!(!should_skip(true, false, true, FRESH));
     }
 
     #[test]
-    fn 安全阀到点必须画() {
+    fn test_redraw_on_safety_timer() {
         // 哪怕四项都判"没变"，超过安全阀间隔也得真画一帧 —— 防误判导致画面卡死
         assert!(!should_skip(true, false, false, SKIP_SAFETY_INTERVAL));
         assert!(!should_skip(
@@ -1583,7 +1583,7 @@ mod skip_tests {
     }
 
     #[test]
-    fn 静止档心跳不能长过安全阀() {
+    fn test_idle_heartbeat_le_safety_timer() {
         // 主循环在静止档最长睡 IDLE_TICK 才转一圈；它要是比安全阀还长，
         // 安全阀就永远迟到，"每秒至少真画一帧"这条保证会失效。
         assert!(
@@ -1596,7 +1596,7 @@ mod skip_tests {
     /// 这一条要是不成立（比如 egui 哪天在形状里塞进时间戳/随机 id），
     /// 静止跳帧就一帧都省不下来 —— 是回归而不是崩溃，只有测试能发现。
     #[test]
-    fn 同样的界面两帧形状相同() {
+    fn test_identical_ui_same_frame_shape() {
         let draw = || {
             let text = CString::new("静止的一行字").unwrap();
             qi_gui_egui_label_impl(text.as_ptr());
@@ -1609,7 +1609,7 @@ mod skip_tests {
     /// 反过来：画布内容变了，形状必须跟着变。海龟/小游戏就是靠这个不被冻住 ——
     /// egui 自己的重绘信号不知道 qi 侧画布画了什么，只有形状比对认得出来。
     #[test]
-    fn 画布内容变了形状就变() {
+    fn test_canvas_change_changes_shape() {
         let frame_at = |x: i64| {
             run_headless_frame(move || {
                 let id = CString::new("场景").unwrap();
